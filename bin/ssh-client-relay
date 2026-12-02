@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -o pipefail
 
-readonly VERSION=0.1.2
+readonly VERSION=0.2.0
 if [[ "${1:-}" == --version ]]; then
     printf 'ssh-client-relay %s\n' "$VERSION"
     exit 0
@@ -36,6 +36,24 @@ if ! valid_remote_helper "$REMOTE_HELPER"; then
     printf 'ssh-client-relay: REMOTE_HELPER must be a safe path under ~/: %s\n' \
         "$REMOTE_HELPER" >&2
     exit 78
+fi
+
+if [[ "${1:-}" == --ssh-stdio ]]; then
+    if [[ $# != 2 || "$2" != "$TARGET_ALIAS" ]]; then
+        printf 'Usage: ssh-client-relay --ssh-stdio TARGET_ALIAS\n' >&2
+        exit 64
+    fi
+    if [[ ! "$TARGET_HOST" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; then
+        printf 'ssh-client-relay: invalid target host for SSH stdio\n' >&2
+        exit 78
+    fi
+    if [[ "${RELAY_CONTROL_PATH:-}" != /* ]]; then
+        printf 'ssh-client-relay: SSH stdio requires an absolute RELAY_CONTROL_PATH\n' >&2
+        exit 78
+    fi
+    exec "$SSH" -x -T -S "$RELAY_CONTROL_PATH" -o ControlMaster=no \
+        -o ProxyCommand=false -o BatchMode=yes -o ClearAllForwardings=yes \
+        "$RELAY_HOST" "${REMOTE_HELPER}-stdio $TARGET_HOST"
 fi
 
 use_relay=false

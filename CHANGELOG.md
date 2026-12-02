@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-01
+
+### Added
+
+- Opt-in SSH-over-stdio mode for Linux clients, including Obsidian Remote SSH
+  in RPC mode. It forwards exec, SFTP, and direct Unix socket channels through
+  an existing relay-owned OpenSSH ControlMaster.
+- Optional bridge installation and Linux amd64 and arm64 release binaries
+  with SHA-256 checksums.
+
 ## 0.1.2 - 2026-08-26
 
 ### Added

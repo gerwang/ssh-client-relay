@@ -40,6 +40,42 @@ Before deployment, review the [security model](docs/SECURITY_MODEL.md) and
 [known limitations](docs/LIMITATIONS.md). The relay is a fully trusted machine,
 not an end-to-end opaque transport.
 
+## SSH-over-stdio
+
+The Linux wrapper's `--ssh-stdio TARGET_ALIAS` mode works as a ProxyCommand
+for clients such as Obsidian Remote SSH in RPC mode. It starts a bridge on
+the relay and reuses the existing target ControlMaster. Both SSH masters
+must already be running.
+
+1. Download the bridge for the relay's architecture from
+   [Releases](https://github.com/gerwang/ssh-client-relay/releases), verify it
+   with `sha256sum --ignore-missing -c SHA256SUMS`, and mark it executable.
+   To build from source with Go 1.25 or later, run
+   `CGO_ENABLED=0 go build -trimpath -o ssh-client-relay-helper-stdio .`
+   from `bridge/`.
+2. Generate a dedicated SSH client key with `ssh-keygen -t ed25519`. Keep
+   the private key on the workstation. Pass its public key and the
+   pre-existing outer master socket to the Linux installer.
+
+   ```bash
+   RELAY_CONTROL_PATH=/absolute/path/to/outer-master.sock \
+   SSH_STDIO_BRIDGE=./ssh-client-relay-helper-stdio-linux-amd64 \
+   SSH_STDIO_CLIENT_PUBKEY=/absolute/path/to/client.pub \
+     ./install.sh RELAY_HOST TARGET_ALIAS TARGET_HOST
+   ```
+
+   The installer creates a bridge host key on the relay on the first run
+   and prints its fingerprint. It preserves existing bridge keys on upgrades.
+   The bridge discovers the target master via `ssh -G TARGET_HOST` on the relay.
+3. In the plugin, use a distinct host label for the bridge, select the
+   client private key, and set ProxyCommand to
+   `/absolute/path/to/ssh-client-relay --ssh-stdio TARGET_ALIAS`.
+   Compare the host fingerprint with the one printed by the installer.
+
+The bridge supports exec, SFTP, and direct Unix socket forwarding. Closing
+it leaves the shared ControlMaster running. See the
+[security model](docs/SECURITY_MODEL.md#ssh-over-stdio).
+
 ## Requirements
 
 - Bash and OpenSSH on the relay

@@ -31,7 +31,7 @@ export HOME="$work/home"
 export TEST_ARGS="$work/args"
 export TEST_STDIN="$work/stdin"
 
-assert_file 'ssh-client-relay 0.1.2' <("$repo/bin/ssh-client-relay" --version)
+assert_file 'ssh-client-relay 0.2.0' <("$repo/bin/ssh-client-relay" --version)
 
 output="$(printf payload | "$repo/bin/ssh-client-relay" other 'arg with space')"
 [[ "$output" == fake-ssh-output ]] || fail 'direct output was not relayed'
@@ -67,6 +67,21 @@ grep -q 'REMOTE_HELPER must be a safe path' "$work/unsafe.out" ||
     fail 'unsafe configured helper path did not produce a useful error'
 mv "$work/config.safe" "$HOME/.config/ssh-client-relay/config"
 
+if "$repo/bin/ssh-client-relay" --ssh-stdio compute >"$work/stdio.out" 2>&1; then
+    fail 'SSH stdio started without a ControlPath'
+fi
+grep -q 'requires an absolute RELAY_CONTROL_PATH' "$work/stdio.out" ||
+    fail 'missing control path was not diagnosed'
+
+export RELAY_CONTROL_PATH="$work/outer.sock"
+printf 'SSH-2.0-test\r\n' | "$repo/bin/ssh-client-relay" --ssh-stdio compute >/dev/null
+assert_file $'-x\n-T\n-S\n'"$RELAY_CONTROL_PATH"$'\n-o\nControlMaster=no\n-o\nProxyCommand=false\n-o\nBatchMode=yes\n-o\nClearAllForwardings=yes\nrelay.example\n~/.local/bin/ssh-client-relay-helper-stdio compute.example.org' "$TEST_ARGS"
+printf 'SSH-2.0-test\r\n' | cmp - "$TEST_STDIN" || fail 'SSH stdio bytes were altered'
+
+if "$repo/bin/ssh-client-relay" --ssh-stdio other >"$work/stdio.out" 2>&1; then
+    fail 'SSH stdio accepted an unconfigured target'
+fi
+
 if REMOTE_HELPER='../unsafe;command' \
     "$repo/install.sh" relay.example compute compute.example.org \
     >"$work/unsafe-install.out" 2>&1; then
@@ -74,6 +89,29 @@ if REMOTE_HELPER='../unsafe;command' \
 fi
 grep -q 'REMOTE_HELPER must be a safe path' "$work/unsafe-install.out" ||
     fail 'unsafe installer helper path did not produce a useful error'
+
+if SSH_STDIO_BRIDGE="$repo/bin/ssh-client-relay" \
+    "$repo/install.sh" relay.example compute compute.example.org \
+    >"$work/incomplete-stdio.out" 2>&1; then
+    fail 'installer accepted missing SSH stdio public key'
+fi
+grep -q 'installation requires RELAY_CONTROL_PATH' "$work/incomplete-stdio.out" ||
+    fail 'installer did not diagnose incomplete SSH stdio configuration'
+
+ln -s "$repo/tests/fake-ssh.sh" "$work/fake-bin/ssh"
+ln -s "$repo/tests/fake-ssh.sh" "$work/fake-bin/scp"
+ssh-keygen -q -t ed25519 -N '' -f "$work/client"
+PATH="$work/fake-bin:$PATH" CONFIG_DIR="$work/stdio-config" \
+    SSH_STDIO_BRIDGE="$repo/bin/ssh-client-relay" SSH_STDIO_CLIENT_PUBKEY="$work/client.pub" \
+    "$repo/install.sh" relay.example compute compute.example.org </dev/null >"$work/stdio-install.out"
+grep -Fx "RELAY_CONTROL_PATH=$RELAY_CONTROL_PATH" "$work/stdio-config/config" >/dev/null ||
+    fail 'installer did not persist the outer control path'
+grep -Fx "ControlPath=$RELAY_CONTROL_PATH" "$TEST_ARGS" >/dev/null ||
+    fail 'installer did not use the existing outer control path'
+grep -Fx 'ProxyCommand=false' "$TEST_ARGS" >/dev/null ||
+    fail 'installer did not disable fresh SSH logins'
+grep -q 'Installed SSH stdio bridge' "$work/stdio-install.out" ||
+    fail 'installer did not run the optional SSH stdio deployment'
 
 printf 'SSH_CLIENT_RELAY_ARGS_V1\0' >"$work/helper-input"
 printf '1\0-V\0' >>"$work/helper-input"

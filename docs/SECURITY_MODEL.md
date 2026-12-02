@@ -81,6 +81,20 @@ client before any application-layer encryption.
 Review the relay and target `AllowTcpForwarding`, `PermitOpen`, and firewall
 policies before relying on forwarded ports.
 
+## SSH-over-stdio
+
+The optional bridge terminates the application's SSH session on the relay.
+It checks a dedicated client public key and presents a separate host key.
+Pin that identity under a distinct host label from the actual target. The
+outer SSH connection still authenticates to the relay.
+
+The bridge runs as the relay user for one outer session using stdio. Mux
+proxy traffic stays on the relay's local Unix socket. A missing target
+master fails the connection. The bridge accepts exec, SFTP, and Unix
+socket channels. It rejects interactive shells, arbitrary TCP forwarding,
+and global requests that would affect the shared master. The allowed
+channels have the target account's normal permissions beyond the vault.
+
 ## Secrets
 
 The project does not require target passwords in its repository or generated
