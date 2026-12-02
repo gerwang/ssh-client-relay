@@ -6,10 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-01
+
 ### Added
 
 - Native Windows `--ssh-stdio` support for Obsidian Remote SSH in RPC mode,
   with an optional separate relay SSH alias.
+- A native Windows client executable in the release assets, with a
+  SHA-256 checksum.
 
 ## 0.2.0 - 2026-12-01
 
