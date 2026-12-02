@@ -5,7 +5,8 @@ param(
     [string] $InstallDirectory = "$env:USERPROFILE\bin",
     [string] $ConfigDirectory = "$env:USERPROFILE\.config\ssh-client-relay",
     [string] $RemoteHelper = ".local/bin/ssh-client-relay-helper",
-    [ValidateRange(0, 3600)] [int] $WaitForExitSeconds = 30
+    [ValidateRange(0, 3600)] [int] $WaitForExitSeconds = 30,
+    [string] $StdioRelayHost
 )
 
 $ErrorActionPreference = "Stop"
@@ -54,13 +55,15 @@ Install-RelayExecutable -StagedPath $StagedExecutable `
     -DestinationPath $Executable -WaitForExitSeconds $WaitForExitSeconds
 
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$Configuration = @(
+$ConfigurationLines = @(
     "RELAY_HOST=$RelayHost"
     "TARGET_ALIAS=$TargetAlias"
     "TARGET_HOST=$TargetHost"
     "REMOTE_HELPER=~/$RemoteHelper"
     "SSH=$Ssh"
-) -join "`n"
+)
+if ($StdioRelayHost) { $ConfigurationLines += "STDIO_RELAY_HOST=$StdioRelayHost" }
+$Configuration = $ConfigurationLines -join "`n"
 [IO.File]::WriteAllText($ConfigFile, "$Configuration`n", $Utf8NoBom)
 
 & $Ssh -x -T $RelayHost `

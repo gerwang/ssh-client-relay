@@ -42,10 +42,14 @@ not an end-to-end opaque transport.
 
 ## SSH-over-stdio
 
-The Linux wrapper's `--ssh-stdio TARGET_ALIAS` mode works as a ProxyCommand
-for clients such as Obsidian Remote SSH in RPC mode. It starts a bridge on
-the relay and reuses the existing target ControlMaster. Both SSH masters
-must already be running.
+The Linux and native Windows clients support `--ssh-stdio TARGET_ALIAS` as
+a ProxyCommand for clients such as Obsidian Remote SSH in RPC mode. The
+command starts a bridge on the Linux relay and reuses the relay's existing
+target ControlMaster.
+
+### Linux client
+
+The client-to-relay SSH master must also already be running.
 
 1. Download the bridge for the relay's architecture from
    [Releases](https://github.com/gerwang/ssh-client-relay/releases), verify it
@@ -71,6 +75,37 @@ must already be running.
    client private key, and set ProxyCommand to
    `/absolute/path/to/ssh-client-relay --ssh-stdio TARGET_ALIAS`.
    Compare the host fingerprint with the one printed by the installer.
+
+### Native Windows client
+
+1. [Install the Windows client](#install-on-windows) and verify that
+   Windows OpenSSH can connect to the relay with `BatchMode=yes` and
+   `StrictHostKeyChecking=yes`. To use a separate relay SSH alias
+   for this mode, pass `-StdioRelayHost SSH_ALIAS` to the installer.
+   Otherwise it uses the normal relay host.
+2. Generate a dedicated client key on Windows and transfer its public
+   key to the relay. Provision the verified Linux bridge binary and its
+   two sidecar files on the relay. For the default helper path, the required
+   files are:
+
+   | Relay file | Contents |
+   | --- | --- |
+   | `~/.local/bin/ssh-client-relay-helper-stdio` | Release bridge binary for the relay architecture, with mode `700` |
+   | `~/.local/bin/ssh-client-relay-helper-stdio.authorized-key` | The dedicated client public key, with mode `600` |
+   | `~/.local/bin/ssh-client-relay-helper-stdio.host-key` | A persistent relay-side host key, with mode `600` |
+
+   Generate the host key on first setup with
+   `ssh-keygen -t ed25519 -N '' -f ~/.local/bin/ssh-client-relay-helper-stdio.host-key`.
+   To give another client its own key without replacing an existing bridge's
+   keys, use a distinct `-RemoteHelper` and append `-stdio` to that helper path
+   for the bridge and its sidecars.
+3. In the plugin, select the dedicated Windows private key and configure
+   an absolute ProxyCommand, for example
+   `C:/Users/your-user/bin/ssh-client-relay.exe --ssh-stdio TARGET_ALIAS`.
+   Use a distinct bridge host label and verify its host key fingerprint with
+   `ssh-keygen -lf` on the relay's bridge host key. The Windows client opens
+   the outer SSH session using native OpenSSH. It requires no WSL or local
+   ControlMaster.
 
 The bridge supports exec, SFTP, and direct Unix socket forwarding. Closing
 it leaves the shared ControlMaster running. See the

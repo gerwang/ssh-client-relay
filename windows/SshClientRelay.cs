@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -14,6 +15,7 @@ internal static class SshClientRelay
     private sealed class Config
     {
         public string RelayHost;
+        public string StdioRelayHost;
         public string TargetAlias;
         public string TargetHost;
         public string RemoteHelper = "~/.local/bin/ssh-client-relay-helper";
@@ -32,6 +34,9 @@ internal static class SshClientRelay
                 return 0;
             }
             Config config = LoadConfig();
+            if (args.Length > 0 && args[0] == "--ssh-stdio")
+                return RunSshStdio(config, args);
+
             bool useRelay = false;
             string[] forwarded = new string[args.Length];
 
@@ -88,6 +93,7 @@ internal static class SshClientRelay
             switch (key)
             {
                 case "RELAY_HOST": config.RelayHost = value; break;
+                case "STDIO_RELAY_HOST": config.StdioRelayHost = value; break;
                 case "TARGET_ALIAS": config.TargetAlias = value; break;
                 case "TARGET_HOST": config.TargetHost = value; break;
                 case "REMOTE_HELPER": config.RemoteHelper = value; break;
@@ -130,6 +136,30 @@ internal static class SshClientRelay
                 return false;
         }
         return true;
+    }
+
+    private static int RunSshStdio(Config config, string[] args)
+    {
+        if (args.Length != 2 || args[1] != config.TargetAlias)
+        {
+            Console.Error.WriteLine("Usage: ssh-client-relay --ssh-stdio TARGET_ALIAS");
+            return 64;
+        }
+        if (!Regex.IsMatch(config.TargetHost, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z"))
+        {
+            Console.Error.WriteLine("ssh-client-relay: invalid target host for SSH stdio");
+            return 64;
+        }
+
+        string[] outerArgs = {
+            "-x", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "ConnectTimeout=15", "--", config.StdioRelayHost ?? config.RelayHost,
+            config.RemoteHelper + "-stdio", config.TargetHost
+        };
+        // .NET Framework initializes redirected stdin using Console.InputEncoding.
+        // The raw SSH stream must start with its SSH identification, without a BOM.
+        Console.InputEncoding = new UTF8Encoding(false);
+        return RunDirect(config.Ssh, outerArgs);
     }
 
     private static int RunDirect(string ssh, string[] args)
