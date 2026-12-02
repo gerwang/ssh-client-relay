@@ -24,7 +24,7 @@ SSH=$FakeSsh
     $env:TEST_STDIN = Join-Path $Work "stdin.bin"
 
     $Version = & $Relay --version
-    if ($Version -ne "ssh-client-relay 0.2.0") { throw "version mismatch: $Version" }
+    if ($Version -ne "ssh-client-relay 0.3.0") { throw "version mismatch: $Version" }
 
     $Direct = "payload" | & $Relay other "arg with space"
     if ($Direct -ne "fake-ssh-output") { throw "direct output mismatch" }

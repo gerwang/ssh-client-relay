@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -o pipefail
 
-readonly VERSION=0.2.0
+readonly VERSION=0.3.0
 if [[ "${1:-}" == --version ]]; then
     printf 'ssh-client-relay %s\n' "$VERSION"
     exit 0
