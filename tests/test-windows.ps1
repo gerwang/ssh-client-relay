@@ -31,6 +31,22 @@ SSH=$FakeSsh
     $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
     if (($Args -join "|") -ne "other|arg with space") { throw "direct argv mismatch" }
 
+    $Stdio = "payload" | & $Relay --ssh-stdio compute
+    if ($Stdio -ne "fake-ssh-output") { throw "stdio output mismatch" }
+    $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
+    $ExpectedStdio = "-x|-T|-o|BatchMode=yes|-o|StrictHostKeyChecking=yes|-o|ConnectTimeout=15|--|relay.example|~/.local/bin/ssh-client-relay-helper-stdio|compute.example.org"
+    if (($Args -join "|") -ne $ExpectedStdio) { throw "stdio argv mismatch" }
+    $Stdin = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_STDIN))
+    if ($Stdin.TrimEnd("`r", "`n") -ne "payload") { throw "stdio payload mismatch" }
+
+    Add-Content -LiteralPath $Config -Encoding ASCII "STDIO_RELAY_HOST=stdio-relay.example"
+    "payload" | & $Relay --ssh-stdio compute | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "stdio relay alias failed" }
+    $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
+    if (($Args -join "|") -ne $ExpectedStdio.Replace("|relay.example|", "|stdio-relay.example|")) {
+        throw "stdio relay alias was not used"
+    }
+
     $RelayOutput = "payload" | & $Relay -T -D 1080 compute "printf hello"
     if ($RelayOutput -ne "fake-ssh-output") { throw "relay output mismatch" }
     $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
