@@ -197,12 +197,27 @@ internal static class SshClientRelay
                 "ssh-client-relay: invalid target host for SSH stdio");
             return 78;
         }
-        return RunDirect(config.Ssh, new[] {
+        return RunInherited(config.Ssh, new[] {
             "-x", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", "ConnectTimeout=15", "-o", "ClearAllForwardings=yes",
             String.IsNullOrEmpty(config.StdioRelayHost)
                 ? config.RelayHost : config.StdioRelayHost,
             config.RemoteHelper + "-stdio " + options + host });
+    }
+
+    // Lets ssh use this process's own stdin and stdout. Copying them here does
+    // not work when Windows OpenSSH runs this program as its ProxyCommand: it
+    // passes overlapped pipes, on which .NET's blocking reads and writes stall.
+    private static int RunInherited(string ssh, string[] args)
+    {
+        using (Process process = new Process())
+        {
+            process.StartInfo = NewStartInfo(ssh, args, false);
+            process.StartInfo.CreateNoWindow = false;
+            process.Start();
+            process.WaitForExit();
+            return process.ExitCode;
+        }
     }
 
     private static int RunDirect(string ssh, string[] args)

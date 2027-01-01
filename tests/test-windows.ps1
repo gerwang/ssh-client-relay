@@ -95,6 +95,30 @@ SSH=$FakeSsh
     if ([Convert]::ToBase64String($Data) -ne [Convert]::ToBase64String($Sent)) {
         throw "SSH stdio stream was altered: $($Data.Length) bytes, $($Data[0..5] -join ' ')"
     }
+
+    # Windows OpenSSH gives its ProxyCommand overlapped pipes, which behave
+    # differently from the pipes and files above.
+    $OpenSsh = Join-Path $env:SystemRoot "System32\OpenSSH\ssh.exe"
+    if (Test-Path -LiteralPath $OpenSsh) {
+        Remove-Item -LiteralPath $env:TEST_STDIN
+        $env:TEST_BANNER = "SSH-2.0-OpenSSH_9.9"
+        $ProxyCommand = "ProxyCommand=" + $Relay.Replace("\", "/") + " --ssh-stdio compute"
+        $Client = Start-Process $OpenSsh -PassThru -WindowStyle Hidden -ArgumentList `
+            "-T -F none -o BatchMode=yes -o `"$ProxyCommand`" user@test.invalid true"
+        try {
+            if (-not $Client.WaitForExit(10000)) {
+                taskkill.exe /T /F /PID $Client.Id | Out-Null
+                throw "SSH stdio stalled below Windows OpenSSH"
+            }
+        }
+        finally { Remove-Item Env:TEST_BANNER }
+        if (-not (Test-Path -LiteralPath $env:TEST_STDIN) -or
+            [int][IO.File]::ReadAllText($env:TEST_STDIN) -lt 500) {
+            throw "SSH stdio lost the key exchange of Windows OpenSSH"
+        }
+    }
+    else { Write-Host "Windows OpenSSH not found: its ProxyCommand test was skipped" }
+
     $PreviousErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = "SilentlyContinue"
     & $Relay --ssh-stdio other 2>$null | Out-Null
