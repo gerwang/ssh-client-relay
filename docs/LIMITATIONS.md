@@ -8,8 +8,9 @@ a complete OpenSSH command-line parser.
 
 Consequences:
 
-- A remote command argument equal to the target name can trigger relay mode.
-- Every matching argument is rewritten, not only the destination operand.
+- A remote command argument equal to a target name can trigger relay mode.
+- With several targets, the first matching argument selects the target. Every
+  argument equal to its alias is rewritten, not only the destination operand.
 - Unusual option ordering and future OpenSSH options may be interpreted
   incorrectly.
 
@@ -21,7 +22,11 @@ once as the destination.
 Dynamic forwarding (`-D PORT` and `-DPORT`) is bridged back to the client and is
 tested for VS Code Remote SSH.
 
-The following are not translated between inner and outer SSH semantics:
+With an alias that uses `--ssh-stdio --allow shell,tcp`, OpenSSH itself handles
+`-L`, `-D`, and `-W` on the client, and the rest of this section does not apply.
+
+In the wrapper's normal mode, the following are not translated between inner and
+outer SSH semantics:
 
 - Local forwarding with `-L`
 - Remote forwarding with `-R`
@@ -31,6 +36,19 @@ The following are not translated between inner and outer SSH semantics:
 
 They may bind on the relay rather than the client or otherwise behave
 differently from direct SSH.
+
+## SSH-over-stdio
+
+- On Windows, each `--ssh-stdio` use opens a new connection to the relay.
+- Remote forwarding, X11 forwarding, and agent forwarding are refused.
+- Ctrl-C and other terminal keys work. Separate SSH `signal` requests, which
+  OpenSSH clients do not send, are refused. A command that is ended by a signal
+  is reported as exit status 255.
+- Environment variables are passed on only if the value consists of letters,
+  digits, and `_ . , : / @ + = -`. The target's `AcceptEnv` still applies.
+- OpenSSH hides the output of a `ProxyCommand` when `ControlPersist` is set. An
+  unreachable relay is then reported only as a closed connection. A missing
+  target login is always explained.
 
 ## Platform Coverage
 
@@ -79,9 +97,10 @@ was small, while bulk download throughput was lower. See
 
 CI tests argument routing, framing, BOM compatibility, dynamic-forward bridges,
 direct fallback, SSHFS injection, version output, and Windows compilation using
-fake local transports.
+fake local transports. It tests the SSH-over-stdio bridge with real OpenSSH
+programs, a local SSH server, and a ControlMaster.
 
-CI does not test a live SSH server, MFA, ControlMaster behavior, real port
-forwarding, SSHFS/FUSE mounts, network interruption, or relay reboot recovery.
+CI does not test MFA, SSHFS/FUSE mounts, network interruption, or relay reboot
+recovery.
 The maintainers additionally exercise Linux and Windows clients against a live
 Linux relay, but those private deployment checks are not reproducible in CI.

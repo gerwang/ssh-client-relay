@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory = $true, Position = 2)] [string] $TargetHost,
     [string] $InstallDirectory = "$env:USERPROFILE\bin",
     [string] $ConfigDirectory = "$env:USERPROFILE\.config\ssh-client-relay",
+    [string[]] $ExtraTargets = @(),
     [string] $RemoteHelper = ".local/bin/ssh-client-relay-helper",
     [ValidateRange(0, 3600)] [int] $WaitForExitSeconds = 30,
     [string] $StdioRelayHost
@@ -36,6 +37,12 @@ if (-not (Test-SafeRemotePath $RemoteHelper)) {
     throw "RemoteHelper must be a safe path relative to the relay home: $RemoteHelper"
 }
 
+foreach ($Entry in $ExtraTargets) {
+    if ($Entry -notmatch '\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*=[a-zA-Z0-9_][a-zA-Z0-9_.-]*\z') {
+        throw "ExtraTargets entries must be ALIAS=HOST: $Entry"
+    }
+}
+
 $RemoteDirectory = Split-Path -Parent $RemoteHelper
 if ([string]::IsNullOrEmpty($RemoteDirectory)) { $RemoteDirectory = "." }
 
@@ -62,7 +69,12 @@ $ConfigurationLines = @(
     "REMOTE_HELPER=~/$RemoteHelper"
     "SSH=$Ssh"
 )
-if ($StdioRelayHost) { $ConfigurationLines += "STDIO_RELAY_HOST=$StdioRelayHost" }
+if ($ExtraTargets.Count -gt 0) {
+    $ConfigurationLines += "EXTRA_TARGETS=$($ExtraTargets -join ' ')"
+}
+if ($StdioRelayHost) {
+    $ConfigurationLines += "STDIO_RELAY_HOST=$StdioRelayHost"
+}
 $Configuration = $ConfigurationLines -join "`n"
 [IO.File]::WriteAllText($ConfigFile, "$Configuration`n", $Utf8NoBom)
 

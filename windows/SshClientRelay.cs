@@ -10,14 +10,18 @@ using System.Threading.Tasks;
 internal static class SshClientRelay
 {
     private const string Protocol = "SSH_CLIENT_RELAY_ARGS_V1";
-    private const string Version = "0.3.0";
+    private const string Version = "0.4.0";
 
     private sealed class Config
     {
         public string RelayHost;
-        public string StdioRelayHost;
+        public string StdioRelayHost; // optional, default: RelayHost
         public string TargetAlias;
         public string TargetHost;
+        public string ExtraTargets = "";
+        // Client-facing aliases and the names the relay knows, in order.
+        public List<KeyValuePair<string, string>> Targets =
+            new List<KeyValuePair<string, string>>();
         public string RemoteHelper = "~/.local/bin/ssh-client-relay-helper";
         public string Ssh = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.System),
@@ -35,24 +39,31 @@ internal static class SshClientRelay
             }
             Config config = LoadConfig();
             if (args.Length > 0 && args[0] == "--ssh-stdio")
-                return RunSshStdio(config, args);
+                return RunStdio(config, args);
 
             bool useRelay = false;
+            KeyValuePair<string, string> selected =
+                new KeyValuePair<string, string>();
             string[] forwarded = new string[args.Length];
 
+            // The first argument that names a target selects it. Names of other
+            // targets after it belong to the remote command and stay as they are.
             for (int i = 0; i < args.Length; i++)
             {
-                if (args[i] == config.TargetAlias)
+                if (!useRelay)
                 {
-                    useRelay = true;
-                    forwarded[i] = config.TargetHost;
+                    foreach (KeyValuePair<string, string> target in config.Targets)
+                    {
+                        if (args[i] == target.Key || args[i] == target.Value)
+                        {
+                            useRelay = true;
+                            selected = target;
+                            break;
+                        }
+                    }
                 }
-                else
-                {
-                    if (args[i] == config.TargetHost)
-                        useRelay = true;
-                    forwarded[i] = args[i];
-                }
+                forwarded[i] = useRelay && args[i] == selected.Key
+                    ? selected.Value : args[i];
             }
 
             return useRelay
@@ -96,6 +107,7 @@ internal static class SshClientRelay
                 case "STDIO_RELAY_HOST": config.StdioRelayHost = value; break;
                 case "TARGET_ALIAS": config.TargetAlias = value; break;
                 case "TARGET_HOST": config.TargetHost = value; break;
+                case "EXTRA_TARGETS": config.ExtraTargets = value; break;
                 case "REMOTE_HELPER": config.RemoteHelper = value; break;
                 case "SSH": config.Ssh = value; break;
             }
@@ -111,6 +123,20 @@ internal static class SshClientRelay
         if (!IsSafeRemoteHelper(config.RemoteHelper))
             throw new InvalidDataException(
                 "REMOTE_HELPER must be a safe path under ~/: " + config.RemoteHelper);
+
+        config.Targets.Add(new KeyValuePair<string, string>(
+            config.TargetAlias, config.TargetHost));
+        foreach (string entry in config.ExtraTargets.Split(
+            new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            Match match = Regex.Match(entry,
+                @"\A([a-zA-Z0-9_][a-zA-Z0-9_.-]*)=([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\z");
+            if (!match.Success)
+                throw new InvalidDataException(
+                    "EXTRA_TARGETS entries must be ALIAS=HOST: " + entry);
+            config.Targets.Add(new KeyValuePair<string, string>(
+                match.Groups[1].Value, match.Groups[2].Value));
+        }
         return config;
     }
 
@@ -138,32 +164,70 @@ internal static class SshClientRelay
         return true;
     }
 
-    private static int RunSshStdio(Config config, string[] args)
+    // Serves as a ProxyCommand: connects stdin and stdout to the SSH bridge on
+    // the relay.
+    private static int RunStdio(Config config, string[] args)
     {
-        if (args.Length != 2 || args[1] != config.TargetAlias)
+        int next = 1;
+        string options = "";
+        if (args.Length > 3 && args[1] == "--allow" &&
+            Regex.IsMatch(args[2], @"\A[a-z]+(,[a-z]+)*\z"))
         {
-            Console.Error.WriteLine("Usage: ssh-client-relay --ssh-stdio TARGET_ALIAS");
+            options = "--allow " + args[2] + " ";
+            next = 3;
+        }
+        string host = null;
+        List<string> aliases = new List<string>();
+        foreach (KeyValuePair<string, string> target in config.Targets)
+        {
+            aliases.Add(target.Key);
+            if (host == null && args.Length == next + 1 && args[next] == target.Key)
+                host = target.Value;
+        }
+        if (host == null)
+        {
+            Console.Error.WriteLine(
+                "Usage: ssh-client-relay --ssh-stdio [--allow shell,tcp] TARGET_ALIAS");
+            Console.Error.WriteLine(
+                "Configured targets: " + String.Join(" ", aliases.ToArray()));
             return 64;
         }
-        if (!Regex.IsMatch(config.TargetHost, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z"))
+        if (!Regex.IsMatch(host, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z"))
         {
-            Console.Error.WriteLine("ssh-client-relay: invalid target host for SSH stdio");
+            Console.Error.WriteLine(
+                "ssh-client-relay: invalid target host for SSH stdio");
             return 64;
         }
-
-        string[] outerArgs = {
+        return RunInherited(config.Ssh, new[] {
             "-x", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", "ConnectTimeout=15", "--", config.StdioRelayHost ?? config.RelayHost,
-            config.RemoteHelper + "-stdio", config.TargetHost
-        };
-        // .NET Framework initializes redirected stdin using Console.InputEncoding.
-        // The raw SSH stream must start with its SSH identification, without a BOM.
-        Console.InputEncoding = new UTF8Encoding(false);
-        return RunDirect(config.Ssh, outerArgs);
+            "-o", "ConnectTimeout=15", "-o", "ClearAllForwardings=yes", "--",
+            String.IsNullOrEmpty(config.StdioRelayHost)
+                ? config.RelayHost : config.StdioRelayHost,
+            config.RemoteHelper + "-stdio " + options + host });
+    }
+
+    // Lets ssh use this process's own stdin and stdout. Copying them here does
+    // not work when Windows OpenSSH runs this program as its ProxyCommand: it
+    // passes overlapped pipes, on which .NET's blocking reads and writes stall.
+    private static int RunInherited(string ssh, string[] args)
+    {
+        using (Process process = new Process())
+        {
+            process.StartInfo = NewStartInfo(ssh, args, false);
+            process.StartInfo.CreateNoWindow = false;
+            process.Start();
+            process.WaitForExit();
+            return process.ExitCode;
+        }
     }
 
     private static int RunDirect(string ssh, string[] args)
     {
+        // .NET writes the preamble of this encoding before the redirected input.
+        // In a UTF-8 console that is a byte-order mark, which corrupts SSH data.
+        if (Console.InputEncoding.GetPreamble().Length > 0)
+            Console.InputEncoding = new UTF8Encoding(false);
+
         using (Process process = new Process())
         {
             process.StartInfo = NewStartInfo(ssh, args, true);

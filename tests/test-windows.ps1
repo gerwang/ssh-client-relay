@@ -24,7 +24,7 @@ SSH=$FakeSsh
     $env:TEST_STDIN = Join-Path $Work "stdin.bin"
 
     $Version = & $Relay --version
-    if ($Version -ne "ssh-client-relay 0.3.0") { throw "version mismatch: $Version" }
+    if ($Version -ne "ssh-client-relay 0.4.0") { throw "version mismatch: $Version" }
 
     $Direct = "payload" | & $Relay other "arg with space"
     if ($Direct -ne "fake-ssh-output") { throw "direct output mismatch" }
@@ -34,7 +34,7 @@ SSH=$FakeSsh
     $Stdio = "payload" | & $Relay --ssh-stdio compute
     if ($Stdio -ne "fake-ssh-output") { throw "stdio output mismatch" }
     $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
-    $ExpectedStdio = "-x|-T|-o|BatchMode=yes|-o|StrictHostKeyChecking=yes|-o|ConnectTimeout=15|--|relay.example|~/.local/bin/ssh-client-relay-helper-stdio|compute.example.org"
+    $ExpectedStdio = "-x|-T|-o|BatchMode=yes|-o|StrictHostKeyChecking=yes|-o|ConnectTimeout=15|-o|ClearAllForwardings=yes|--|relay.example|~/.local/bin/ssh-client-relay-helper-stdio compute.example.org"
     if (($Args -join "|") -ne $ExpectedStdio) { throw "stdio argv mismatch" }
     $Stdin = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_STDIN))
     if ($Stdin.TrimEnd("`r", "`n") -ne "payload") { throw "stdio payload mismatch" }
@@ -71,6 +71,72 @@ SSH=$FakeSsh
     "x" | & $Relay -D1081 compute true | Out-Null
     $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
     if ($Args -notcontains "1081:127.0.0.1:1081") { throw "attached -D was not bridged" }
+
+    # Several targets. The config above, without them, must stay valid.
+    Add-Content -LiteralPath $Config -Encoding ASCII `
+        -Value "EXTRA_TARGETS=storage=storage.internal gpu=gpu"
+    function Get-FramedArguments {
+        $Fields = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_STDIN)).TrimStart([char]0xFEFF).Split("`0")
+        return ($Fields[2..([int]$Fields[1] + 1)] -join "|")
+    }
+    "x" | & $Relay storage ls compute gpu storage | Out-Null
+    $Framed = Get-FramedArguments
+    if ($Framed -ne "storage.internal|ls|compute|gpu|storage.internal") { throw "extra target mismatch: $Framed" }
+    "x" | & $Relay compute true | Out-Null
+    $Framed = Get-FramedArguments
+    if ($Framed -ne "compute.example.org|true") { throw "first target mismatch: $Framed" }
+
+    "SSH-2.0-test" | & $Relay --ssh-stdio --allow "shell,tcp" storage | Out-Null
+    $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
+    if ($Args[-2] -ne "stdio-relay.example" -or
+        $Args[-1] -ne "~/.local/bin/ssh-client-relay-helper-stdio --allow shell,tcp storage.internal") {
+        throw "SSH stdio options mismatch: $($Args -join '|')"
+    }
+    # In a UTF-8 console, .NET would put a byte-order mark before the stream.
+    # PowerShell's own pipe does the same, so the input comes from a file.
+    $StreamFile = Join-Path $Work "stream.bin"
+    [byte[]]$Sent = 0..255 * 400
+    [IO.File]::WriteAllBytes($StreamFile, $Sent)
+    $PreviousInputEncoding = [Console]::InputEncoding
+    [Console]::InputEncoding = New-Object Text.UTF8Encoding($true)
+    try { cmd.exe /c "`"`"$Relay`" --ssh-stdio compute < `"$StreamFile`"`"" | Out-Null }
+    finally { [Console]::InputEncoding = $PreviousInputEncoding }
+    [byte[]]$Data = [IO.File]::ReadAllBytes($env:TEST_STDIN)
+    if ([Convert]::ToBase64String($Data) -ne [Convert]::ToBase64String($Sent)) {
+        throw "SSH stdio stream was altered: $($Data.Length) bytes, $($Data[0..5] -join ' ')"
+    }
+
+    # Windows OpenSSH gives its ProxyCommand overlapped pipes, which behave
+    # differently from the pipes and files above.
+    $OpenSsh = Join-Path $env:SystemRoot "System32\OpenSSH\ssh.exe"
+    if (Test-Path -LiteralPath $OpenSsh) {
+        Remove-Item -LiteralPath $env:TEST_STDIN
+        $env:TEST_BANNER = "SSH-2.0-OpenSSH_9.9"
+        $ProxyCommand = "ProxyCommand=" + $Relay.Replace("\", "/") + " --ssh-stdio compute"
+        $Client = Start-Process $OpenSsh -PassThru -WindowStyle Hidden -ArgumentList `
+            "-T -F none -o BatchMode=yes -o `"$ProxyCommand`" user@test.invalid true"
+        try {
+            if (-not $Client.WaitForExit(10000)) {
+                taskkill.exe /T /F /PID $Client.Id | Out-Null
+                throw "SSH stdio stalled below Windows OpenSSH"
+            }
+        }
+        finally { Remove-Item Env:TEST_BANNER }
+        if (-not (Test-Path -LiteralPath $env:TEST_STDIN) -or
+            [int][IO.File]::ReadAllText($env:TEST_STDIN) -lt 500) {
+            throw "SSH stdio lost the key exchange of Windows OpenSSH"
+        }
+    }
+    else { Write-Host "Windows OpenSSH not found: its ProxyCommand test was skipped" }
+
+    $PreviousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = "SilentlyContinue"
+    & $Relay --ssh-stdio other 2>$null | Out-Null
+    $UnknownExit = $LASTEXITCODE
+    & $Relay --ssh-stdio --allow "shell;command" compute 2>$null | Out-Null
+    $UnsafeAllowExit = $LASTEXITCODE
+    $ErrorActionPreference = $PreviousErrorActionPreference
+    if ($UnknownExit -ne 64 -or $UnsafeAllowExit -ne 64) { throw "invalid SSH stdio request was accepted" }
 
     . (Join-Path $Repo "windows\InstallExecutable.ps1")
     $Installed = Join-Path $Work "installed.exe"
