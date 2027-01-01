@@ -5,9 +5,9 @@ param(
     [string] $InstallDirectory = "$env:USERPROFILE\bin",
     [string] $ConfigDirectory = "$env:USERPROFILE\.config\ssh-client-relay",
     [string[]] $ExtraTargets = @(),
-    [string] $StdioRelayHost = "",
     [string] $RemoteHelper = ".local/bin/ssh-client-relay-helper",
-    [ValidateRange(0, 3600)] [int] $WaitForExitSeconds = 30
+    [ValidateRange(0, 3600)] [int] $WaitForExitSeconds = 30,
+    [string] $StdioRelayHost
 )
 
 $ErrorActionPreference = "Stop"

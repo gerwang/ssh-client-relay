@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 internal static class SshClientRelay
 {
     private const string Protocol = "SSH_CLIENT_RELAY_ARGS_V1";
-    private const string Version = "0.2.0";
+    private const string Version = "0.4.0";
 
     private sealed class Config
     {
@@ -40,6 +40,7 @@ internal static class SshClientRelay
             Config config = LoadConfig();
             if (args.Length > 0 && args[0] == "--ssh-stdio")
                 return RunStdio(config, args);
+
             bool useRelay = false;
             KeyValuePair<string, string> selected =
                 new KeyValuePair<string, string>();
@@ -195,11 +196,11 @@ internal static class SshClientRelay
         {
             Console.Error.WriteLine(
                 "ssh-client-relay: invalid target host for SSH stdio");
-            return 78;
+            return 64;
         }
         return RunInherited(config.Ssh, new[] {
             "-x", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", "ConnectTimeout=15", "-o", "ClearAllForwardings=yes",
+            "-o", "ConnectTimeout=15", "-o", "ClearAllForwardings=yes", "--",
             String.IsNullOrEmpty(config.StdioRelayHost)
                 ? config.RelayHost : config.StdioRelayHost,
             config.RemoteHelper + "-stdio " + options + host });

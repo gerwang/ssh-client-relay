@@ -116,7 +116,7 @@ target. Key options are refused because the bridge would not enforce them.
 ### Effect on the shared login
 
 The bridge does not use the ControlMaster's proxy mode (`ssh -O proxy`).
-Version 0.2.0 did. In that mode, OpenSSH releases up to at least 10.6 keep a
+Versions 0.2.0 and 0.3.0 did. In that mode, OpenSSH releases up to at least 10.6 keep a
 channel whose opening the target refused, and abort the whole ControlMaster when
 the proxy client disconnects. A missing Unix socket or a reached `MaxSessions`
 limit was enough to end the shared login.

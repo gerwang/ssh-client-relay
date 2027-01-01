@@ -42,10 +42,14 @@ not an end-to-end opaque transport.
 
 ## SSH-over-stdio
 
-The client's `--ssh-stdio TARGET_ALIAS` mode works as a ProxyCommand
-for clients such as Obsidian Remote SSH in RPC mode. It starts a bridge on
-the relay and reuses the existing target ControlMaster, which must already be
-running. By default the client-to-relay master must be running too; see
+The Linux and native Windows clients support `--ssh-stdio TARGET_ALIAS` as
+a ProxyCommand for clients such as Obsidian Remote SSH in RPC mode. The
+command starts a bridge on the Linux relay and reuses the relay's existing
+target ControlMaster.
+
+### Linux client
+
+By default the client-to-relay SSH master must also already be running; see
 `RELAY_CONTROL_MASTER` below.
 
 1. Download the bridge for the relay's architecture from
@@ -73,6 +77,37 @@ running. By default the client-to-relay master must be running too; see
    `/absolute/path/to/ssh-client-relay --ssh-stdio TARGET_ALIAS`.
    Compare the host fingerprint with the one printed by the installer.
 
+### Native Windows client
+
+1. [Install the Windows client](#install-on-windows) and verify that
+   Windows OpenSSH can connect to the relay with `BatchMode=yes` and
+   `StrictHostKeyChecking=yes`. To use a separate relay SSH alias
+   for this mode, pass `-StdioRelayHost SSH_ALIAS` to the installer.
+   Otherwise it uses the normal relay host.
+2. Generate a dedicated client key on Windows and transfer its public
+   key to the relay. Provision the verified Linux bridge binary and its
+   two sidecar files on the relay. For the default helper path, the required
+   files are:
+
+   | Relay file | Contents |
+   | --- | --- |
+   | `~/.local/bin/ssh-client-relay-helper-stdio` | Release bridge binary for the relay architecture, with mode `700` |
+   | `~/.local/bin/ssh-client-relay-helper-stdio.authorized-key` | The dedicated client public key, with mode `600` |
+   | `~/.local/bin/ssh-client-relay-helper-stdio.host-key` | A persistent relay-side host key, with mode `600` |
+
+   Generate the host key on first setup with
+   `ssh-keygen -t ed25519 -N '' -f ~/.local/bin/ssh-client-relay-helper-stdio.host-key`.
+   To give another client its own key without replacing an existing bridge's
+   keys, use a distinct `-RemoteHelper` and append `-stdio` to that helper path
+   for the bridge and its sidecars.
+3. In the plugin, select the dedicated Windows private key and configure
+   an absolute ProxyCommand, for example
+   `C:/Users/your-user/bin/ssh-client-relay.exe --ssh-stdio TARGET_ALIAS`.
+   Use a distinct bridge host label and verify its host key fingerprint with
+   `ssh-keygen -lf` on the relay's bridge host key. The Windows client opens
+   the outer SSH session using native OpenSSH. It requires no WSL or local
+   ControlMaster, so every use opens its own connection to the relay.
+
 By default the bridge accepts commands, SFTP, and Unix socket forwarding.
 Closing it leaves the shared ControlMaster running. See the
 [security model](docs/SECURITY_MODEL.md#ssh-over-stdio).
@@ -81,7 +116,8 @@ Closing it leaves the shared ControlMaster running. See the
 
 `--allow shell,tcp` adds interactive shells and client-to-target TCP
 connections. With it, an ordinary OpenSSH alias works for `ssh`, `scp`, `sftp`,
-`rsync`, `-L`, `-D`, and `-W`:
+`rsync`, `-L`, `-D`, and `-W`. The example is for Linux; on Windows, use the
+path of `ssh-client-relay.exe` and leave out the three `Control` lines:
 
 ```sshconfig
 Host compute
@@ -102,15 +138,6 @@ with status 255. It never starts a login to the target.
 To accept more than one client, add their public keys to
 `~/.local/bin/ssh-client-relay-helper-stdio.authorized-key` on the relay, one
 per line.
-
-### Windows
-
-`ssh-client-relay.exe --ssh-stdio` works in the same way. Windows OpenSSH has no
-ControlMaster, so every use opens its own non-interactive connection to the
-relay. The relay's host key must already be known. `-StdioRelayHost NAME` in the
-installer, or `STDIO_RELAY_HOST=NAME` in `config.windows`, selects a different
-SSH host entry for these connections. The Windows installer does not install the
-bridge on the relay; use the Linux installer for that.
 
 ## Several targets
 
