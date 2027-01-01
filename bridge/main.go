@@ -18,22 +18,59 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const streamLocal = "direct-streamlocal@openssh.com"
+const (
+	sshProgram = "/usr/bin/ssh"
+
+	streamLocal = "direct-streamlocal@openssh.com"
+	directTCP   = "direct-tcpip"
+
+	// How long buffered client data may take to reach the target after the
+	// client has closed a channel.
+	drainTimeout = 30 * time.Second
+)
 
 var hostAlias = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$`)
 
 func main() {
 	log.SetPrefix("ssh-client-relay-stdio: ")
 	log.SetFlags(0)
-	if len(os.Args) != 2 || !hostAlias.MatchString(os.Args[1]) {
-		log.Fatal("expected a configured SSH host alias")
+	target, allow, err := parseArgs(os.Args[1:])
+	if err != nil {
+		log.Fatal(err)
 	}
-	if err := run(os.Args[1]); err != nil {
+	if err := run(target, allow); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(target string) error {
+// policy lists what the bridge forwards beyond exec, SFTP and Unix sockets.
+type policy struct {
+	shell bool // interactive sessions: terminal, shell, environment
+	tcp   bool // client-to-target TCP connections (-L, -D, -W)
+}
+
+func parseArgs(args []string) (string, policy, error) {
+	var allow policy
+	if len(args) == 3 && args[0] == "--allow" {
+		for _, feature := range strings.Split(args[1], ",") {
+			switch feature {
+			case "shell":
+				allow.shell = true
+			case "tcp":
+				allow.tcp = true
+			default:
+				return "", policy{}, fmt.Errorf("unknown --allow feature %q; expected shell or tcp", feature)
+			}
+		}
+		args = args[2:]
+	}
+	if len(args) != 1 || !hostAlias.MatchString(args[0]) {
+		return "", policy{}, errors.New("expected [--allow shell,tcp] and a configured SSH host alias")
+	}
+	return args[0], allow, nil
+}
+
+func run(target string, allow policy) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -42,35 +79,35 @@ func run(target string) error {
 	if err != nil {
 		return err
 	}
-	path, err := controlPath(target)
-	if err != nil {
-		return err
-	}
-	mux, err := net.DialTimeout("unix", path, 5*time.Second)
-	if err != nil {
-		return fmt.Errorf("target ControlMaster unavailable: %w", err)
-	}
-	defer mux.Close()
-	if err := mux.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return err
-	}
-	conn, channels, requests, err := ssh.NewControlClientConn(mux)
-	if err != nil {
-		return fmt.Errorf("target ControlMaster rejected proxy mode: %w", err)
-	}
-	if err := mux.SetDeadline(time.Time{}); err != nil {
-		return err
-	}
-	targetClient := ssh.NewClient(conn, channels, requests)
-	defer targetClient.Close()
-
 	front := stdioConn{in: os.Stdin, out: os.Stdout}
-	return serve(front, config, targetClient)
+	held := login{name: target, sshProgram: sshProgram}
+	if held.socket, err = controlPath(target); err == nil {
+		err = held.check()
+	}
+	if err != nil {
+		refuse(front, config, err)
+		return err
+	}
+	return serve(front, config, held, allow)
+}
+
+// refuse tells the client why there is no session. OpenSSH discards the stderr
+// of a ProxyCommand when ControlPersist is set, so the reason is sent as an
+// authentication banner. Authentication then fails, which also keeps the client
+// from holding a useless connection open.
+func refuse(front net.Conn, config *ssh.ServerConfig, reason error) {
+	config.BannerCallback = func(ssh.ConnMetadata) string {
+		return "ssh-client-relay: " + reason.Error() + "\n"
+	}
+	config.PublicKeyCallback = func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+		return nil, reason
+	}
+	ssh.NewServerConn(front, config)
 }
 
 func controlPath(target string) (string, error) {
 	// -G prints the effective config without opening a connection.
-	config, err := exec.Command("/usr/bin/ssh", "-G", target).Output()
+	config, err := exec.Command(sshProgram, "-G", target).Output()
 	if err != nil {
 		return "", fmt.Errorf("read SSH configuration: %w", err)
 	}
@@ -95,125 +132,180 @@ func serverConfig(executable string) (*ssh.ServerConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	userKey, _, options, rest, err := ssh.ParseAuthorizedKey(authorized)
-	if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
-		return nil, errors.New("expected one plain bridge client public key")
+	userKeys, err := parseClientKeys(authorized)
+	if err != nil {
+		return nil, err
 	}
+	return newServerConfig(signer, userKeys), nil
+}
 
+func newServerConfig(hostKey ssh.Signer, userKeys []ssh.PublicKey) *ssh.ServerConfig {
 	config := &ssh.ServerConfig{
 		// ssh2's strict vendor check requires an OpenSSH identification
 		// before it will use the streamlocal channel we implement.
 		ServerVersion: "SSH-2.0-OpenSSH_9.9_ssh-client-relay",
 		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if !bytes.Equal(userKey.Marshal(), key.Marshal()) {
-				return nil, errors.New("unrecognized bridge client key")
+			for _, userKey := range userKeys {
+				if bytes.Equal(userKey.Marshal(), key.Marshal()) {
+					return nil, nil
+				}
 			}
-			return nil, nil
+			return nil, errors.New("unrecognized bridge client key")
 		},
 	}
-	config.AddHostKey(signer)
-	return config, nil
+	config.AddHostKey(hostKey)
+	return config
 }
 
-func serve(front net.Conn, config *ssh.ServerConfig, target ssh.Conn) error {
+// parseClientKeys accepts one plain public key per line. Options are refused
+// because the bridge would not enforce them.
+func parseClientKeys(data []byte) ([]ssh.PublicKey, error) {
+	var keys []ssh.PublicKey
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		key, _, options, _, err := ssh.ParseAuthorizedKey(line)
+		if err != nil || len(options) != 0 {
+			return nil, errors.New("expected plain bridge client public keys, one per line")
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return nil, errors.New("no bridge client public key")
+	}
+	return keys, nil
+}
+
+func serve(front net.Conn, config *ssh.ServerConfig, target login, allow policy) error {
 	server, channels, requests, err := ssh.NewServerConn(front, config)
 	if err != nil {
 		return fmt.Errorf("bridge SSH handshake: %w", err)
 	}
 	defer server.Close()
 	go func() {
-		target.Wait()
-		server.Close()
-	}()
-	go func() {
 		for request := range requests {
 			// Keepalive is local to the bridge. Global requests must not
-			// change state on the shared Delta connection.
+			// change state on the shared target connection.
 			request.Reply(request.Type == "keepalive@openssh.com", nil)
 		}
 	}()
+	gone := make(chan struct{})
+	var active sync.WaitGroup
 	for channel := range channels {
-		go forwardChannel(target, channel)
+		active.Go(func() { serveChannel(target, channel, allow, gone) })
 	}
+	close(gone)
+	active.Wait()
 	return nil
 }
 
-func forwardChannel(target ssh.Conn, request ssh.NewChannel) {
+func serveChannel(target login, request ssh.NewChannel, allow policy, gone <-chan struct{}) {
+	var host string
+	var port uint32
 	kind := request.ChannelType()
-	if kind != "session" && kind != streamLocal {
+	switch {
+	case kind == "session":
+		channel, requests, err := request.Accept()
+		if err == nil {
+			serveSession(target, channel, requests, allow)
+		}
+		return
+	case kind == streamLocal:
+		var open struct {
+			Path, Reserved string
+			ReservedPort   uint32
+		}
+		if ssh.Unmarshal(request.ExtraData(), &open) != nil || open.Path == "" {
+			request.Reject(ssh.ConnectionFailed, "malformed request")
+			return
+		}
+		host, port = open.Path, muxPortUnixSocket
+	case kind == directTCP && allow.tcp:
+		var open struct {
+			Host       string
+			Port       uint32
+			OriginHost string
+			OriginPort uint32
+		}
+		if ssh.Unmarshal(request.ExtraData(), &open) != nil || open.Host == "" || open.Port > 65535 {
+			request.Reject(ssh.ConnectionFailed, "malformed request")
+			return
+		}
+		host, port = open.Host, open.Port
+	default:
 		request.Reject(ssh.UnknownChannelType, "unsupported bridge channel")
 		return
 	}
-	backend, backendRequests, err := target.OpenChannel(kind, request.ExtraData())
-	if err != nil {
-		reason := ssh.ConnectionFailed
-		var rejected *ssh.OpenChannelError
-		if errors.As(err, &rejected) {
-			reason = rejected.Reason
-		}
-		request.Reject(reason, "target rejected bridge channel")
-		return
-	}
-	defer backend.Close()
-	frontend, frontendRequests, err := request.Accept()
-	if err != nil {
-		return
-	}
-	defer frontend.Close()
 
-	frontendDone := make(chan struct{})
-	backendDone := make(chan struct{})
-	go forwardRequests(frontendRequests, backend, frontendDone, func(req *ssh.Request) bool {
-		return kind == "session" && sessionRequestAllowed(req)
+	connection, err := target.openForward(host, port, gone)
+	if err != nil {
+		request.Reject(ssh.ConnectionFailed, err.Error())
+		return
+	}
+	defer connection.Close()
+	channel, requests, err := request.Accept()
+	if err != nil {
+		return
+	}
+	defer channel.Close()
+	relay(channel, requests, connection)
+}
+
+// relay copies data until the client or the target closes the connection. Each
+// side may end its own direction first.
+func relay(channel ssh.Channel, requests <-chan *ssh.Request, connection *forward) {
+	done := func(work func()) <-chan struct{} {
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			work()
+		}()
+		return finished
+	}
+	clientClosed := done(func() { ssh.DiscardRequests(requests) })
+	// The ControlMaster closes this connection when the target has closed.
+	targetClosed := done(func() { io.Copy(io.Discard, connection.mux) })
+	inputDone := done(func() {
+		io.Copy(connection.in, channel)
+		// The ControlMaster drops what it has not read when the forward ends.
+		connection.drain(time.Now().Add(drainTimeout))
+		connection.in.Close()
 	})
-	go forwardRequests(backendRequests, frontend, backendDone, func(req *ssh.Request) bool {
-		return req.Type == "exit-status" || req.Type == "exit-signal"
+	outputDone := done(func() {
+		io.Copy(channel, connection.out)
+		channel.CloseWrite()
 	})
-	go copyDirection(backend, frontend)
-	outputDone := make(chan struct{})
-	go func() {
-		defer close(outputDone)
-		copyDirection(frontend, backend)
-	}()
 	select {
-	case <-frontendDone:
-	case <-backendDone:
-		// Forward exit status and drain remaining output before sending CLOSE.
+	case <-clientClosed:
+		// A client may close right after its last byte, so let buffered input
+		// reach the target first. The limit covers a target that stopped
+		// reading.
+		select {
+		case <-inputDone:
+		case <-targetClosed:
+		case <-time.After(drainTimeout):
+		}
+	case <-targetClosed:
 		<-outputDone
 	}
 }
 
-func sessionRequestAllowed(request *ssh.Request) bool {
+// sessionRequest never allows X11 or agent forwarding: both would let the
+// target open channels towards the shared login.
+func (allow policy) sessionRequest(request *ssh.Request) bool {
 	switch request.Type {
 	case "exec":
 		return true
 	case "subsystem":
 		var subsystem struct{ Name string }
 		return ssh.Unmarshal(request.Payload, &subsystem) == nil && subsystem.Name == "sftp"
+	case "pty-req", "shell", "window-change", "env":
+		return allow.shell
 	default:
 		return false
 	}
-}
-
-func forwardRequests(requests <-chan *ssh.Request, dest ssh.Channel, done chan<- struct{}, allowed func(*ssh.Request) bool) {
-	defer close(done)
-	for request := range requests {
-		ok := false
-		if allowed(request) {
-			var err error
-			ok, err = dest.SendRequest(request.Type, request.WantReply, request.Payload)
-			ok = ok && err == nil
-		}
-		request.Reply(ok, nil)
-	}
-}
-
-func copyDirection(dst, src ssh.Channel) {
-	var streams sync.WaitGroup
-	streams.Go(func() { io.Copy(dst.Stderr(), src.Stderr()) })
-	io.Copy(dst, src)
-	streams.Wait()
-	dst.CloseWrite()
 }
 
 // SSH uses stdin/stdout from the already authenticated outer SSH session.

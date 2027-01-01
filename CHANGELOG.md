@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- SSH-over-stdio: `--allow shell,tcp` for interactive shells and
+  client-to-target TCP connections, so that a normal SSH alias can use the relay
+- Several targets per installation on Linux and Windows with `EXTRA_TARGETS`
+- `RELAY_CONTROL_MASTER=auto` to open the client-to-relay master on demand in
+  SSH-over-stdio mode
+- Several client keys for one bridge
+- End-to-end test of the bridge with real OpenSSH programs
+
+### Changed
+
+- The reason for a missing target login reaches the client even when OpenSSH
+  hides the output of its `ProxyCommand`
+- The installer keeps an existing bridge key file that already lists the client
+
+### Fixed
+
+- **The shared login could end when a bridge client disconnected.** This
+  happened after the target had refused a channel, for example because a Unix
+  socket did not exist or `MaxSessions` was reached. The bridge no longer uses
+  the ControlMaster proxy mode, in which OpenSSH has this defect. Users of the
+  0.2.0 bridge should upgrade it.
+
 ## 0.2.0 - 2026-12-01
 
 ### Added

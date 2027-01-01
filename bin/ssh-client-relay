@@ -18,6 +18,22 @@ fi
 : "${TARGET_ALIAS:?TARGET_ALIAS is not configured; run install.sh}"
 : "${TARGET_HOST:?TARGET_HOST is not configured; run install.sh}"
 : "${REMOTE_HELPER:=~/.local/bin/ssh-client-relay-helper}"
+: "${EXTRA_TARGETS:=}"
+: "${RELAY_CONTROL_MASTER:=no}"
+
+# Parallel lists of client-facing aliases and the names the relay knows.
+target_aliases=("$TARGET_ALIAS")
+target_hosts=("$TARGET_HOST")
+read -r -d '' -a extra_targets <<<"$EXTRA_TARGETS" || true
+for entry in "${extra_targets[@]}"; do
+    if [[ ! "$entry" =~ ^([a-zA-Z0-9_][a-zA-Z0-9_.-]*)=([a-zA-Z0-9_][a-zA-Z0-9_.-]*)$ ]]; then
+        printf 'ssh-client-relay: EXTRA_TARGETS entries must be ALIAS=HOST: %s\n' \
+            "$entry" >&2
+        exit 78
+    fi
+    target_aliases+=("${BASH_REMATCH[1]}")
+    target_hosts+=("${BASH_REMATCH[2]}")
+done
 
 valid_remote_helper() {
     local path="$1" relative part LC_ALL=C
@@ -39,11 +55,25 @@ if ! valid_remote_helper "$REMOTE_HELPER"; then
 fi
 
 if [[ "${1:-}" == --ssh-stdio ]]; then
-    if [[ $# != 2 || "$2" != "$TARGET_ALIAS" ]]; then
-        printf 'Usage: ssh-client-relay --ssh-stdio TARGET_ALIAS\n' >&2
+    shift
+    bridge_options=
+    if [[ "${1:-}" == --allow && "${2:-}" =~ ^[a-z]+(,[a-z]+)*$ ]]; then
+        bridge_options="--allow $2 "
+        shift 2
+    fi
+    stdio_host=
+    for i in "${!target_aliases[@]}"; do
+        if [[ $# == 1 && "$1" == "${target_aliases[i]}" ]]; then
+            stdio_host="${target_hosts[i]}"
+            break
+        fi
+    done
+    if [[ -z "$stdio_host" ]]; then
+        printf 'Usage: ssh-client-relay --ssh-stdio [--allow shell,tcp] TARGET_ALIAS\n' >&2
+        printf 'Configured targets: %s\n' "${target_aliases[*]}" >&2
         exit 64
     fi
-    if [[ ! "$TARGET_HOST" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; then
+    if [[ ! "$stdio_host" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; then
         printf 'ssh-client-relay: invalid target host for SSH stdio\n' >&2
         exit 78
     fi
@@ -51,29 +81,45 @@ if [[ "${1:-}" == --ssh-stdio ]]; then
         printf 'ssh-client-relay: SSH stdio requires an absolute RELAY_CONTROL_PATH\n' >&2
         exit 78
     fi
-    exec "$SSH" -x -T -S "$RELAY_CONTROL_PATH" -o ControlMaster=no \
-        -o ProxyCommand=false -o BatchMode=yes -o ClearAllForwardings=yes \
-        "$RELAY_HOST" "${REMOTE_HELPER}-stdio $TARGET_HOST"
+    case "$RELAY_CONTROL_MASTER" in
+        # Use a running outer master only. ProxyCommand=false stops OpenSSH
+        # from falling back to a new login.
+        no) master_options=(-o ControlMaster=no -o ProxyCommand=false) ;;
+        # Open the outer master when it is not running. ControlPersist and the
+        # route come from the SSH configuration.
+        auto) master_options=(-o ControlMaster=auto) ;;
+        *)
+            printf 'ssh-client-relay: RELAY_CONTROL_MASTER must be no or auto\n' >&2
+            exit 78
+            ;;
+    esac
+    exec "$SSH" -x -T -S "$RELAY_CONTROL_PATH" "${master_options[@]}" \
+        -o BatchMode=yes -o ClearAllForwardings=yes \
+        "$RELAY_HOST" "${REMOTE_HELPER}-stdio ${bridge_options}$stdio_host"
 fi
 
 use_relay=false
 forwarded=()
 outer_forwarding=()
 
+# The first argument that names a target selects it. Names of other targets
+# after it belong to the remote command and stay as they are.
 for arg in "$@"; do
-    case "$arg" in
-        "$TARGET_ALIAS")
-            use_relay=true
-            forwarded+=("$TARGET_HOST")
-            ;;
-        "$TARGET_HOST")
-            use_relay=true
-            forwarded+=("$arg")
-            ;;
-        *)
-            forwarded+=("$arg")
-            ;;
-    esac
+    if ! "$use_relay"; then
+        for i in "${!target_aliases[@]}"; do
+            if [[ "$arg" == "${target_aliases[i]}" || "$arg" == "${target_hosts[i]}" ]]; then
+                use_relay=true
+                selected_alias="${target_aliases[i]}"
+                selected_host="${target_hosts[i]}"
+                break
+            fi
+        done
+    fi
+    if "$use_relay" && [[ "$arg" == "$selected_alias" ]]; then
+        forwarded+=("$selected_host")
+    else
+        forwarded+=("$arg")
+    fi
 done
 
 if ! "$use_relay"; then

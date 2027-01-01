@@ -10,6 +10,8 @@ local_bin="${LOCAL_BIN:-$HOME/.local/bin}"
 config_dir="${CONFIG_DIR:-$HOME/.config/ssh-client-relay}"
 remote_helper="${REMOTE_HELPER:-.local/bin/ssh-client-relay-helper}"
 relay_control_path="${RELAY_CONTROL_PATH:-}"
+relay_control_master="${RELAY_CONTROL_MASTER:-}"
+extra_targets="${EXTRA_TARGETS:-}"
 stdio_bridge="${SSH_STDIO_BRIDGE:-}"
 stdio_client_key="${SSH_STDIO_CLIENT_PUBKEY:-}"
 remote_tmp="${remote_helper}.new.$$.${RANDOM}"
@@ -35,6 +37,17 @@ fi
 if ! valid_remote_path "$remote_helper"; then
     printf 'REMOTE_HELPER must be a safe path relative to the relay home: %s\n' \
         "$remote_helper" >&2
+    exit 64
+fi
+
+for entry in $extra_targets; do
+    if [[ ! "$entry" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*=[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; then
+        printf 'EXTRA_TARGETS entries must be ALIAS=HOST: %s\n' "$entry" >&2
+        exit 64
+    fi
+done
+if [[ ! "$relay_control_master" =~ ^(no|auto)?$ ]]; then
+    printf 'RELAY_CONTROL_MASTER must be no or auto.\n' >&2
     exit 64
 fi
 
@@ -85,6 +98,12 @@ trap 'rm -f "$config_tmp"' EXIT
     if [[ -n "$relay_control_path" ]]; then
         printf 'RELAY_CONTROL_PATH=%q\n' "$relay_control_path"
     fi
+    if [[ -n "$relay_control_master" ]]; then
+        printf 'RELAY_CONTROL_MASTER=%q\n' "$relay_control_master"
+    fi
+    if [[ -n "$extra_targets" ]]; then
+        printf 'EXTRA_TARGETS=%q\n' "$extra_targets"
+    fi
 } >"$config_tmp"
 chmod 600 "$config_tmp"
 
@@ -104,9 +123,15 @@ umask 077
 bridge="$HOME/$1"
 staged="$HOME/$2"
 trap 'rm -f -- "$staged" "$staged.authorized-key" "$staged.host-key" "$staged.host-key.pub"' EXIT
-if [[ -e "$bridge.authorized-key" ]] && ! cmp -s "$bridge.authorized-key" "$staged.authorized-key"; then
-    printf 'Existing bridge client key differs. Install stopped.\n' >&2
-    exit 73
+if [[ -e "$bridge.authorized-key" ]]; then
+    # Keep an existing key file: it may list more clients.
+    read -r type key _ <"$staged.authorized-key"
+    if ! grep -qF -- "$type $key" "$bridge.authorized-key"; then
+        printf 'The existing bridge does not accept this client key. Install stopped.\n' >&2
+        printf 'To accept it too, add it as a line to %s.authorized-key\n' "$bridge" >&2
+        exit 73
+    fi
+    cp -- "$bridge.authorized-key" "$staged.authorized-key"
 fi
 if [[ ! -e "$bridge.host-key" ]]; then
     ssh-keygen -q -t ed25519 -N '' -f "$staged.host-key"

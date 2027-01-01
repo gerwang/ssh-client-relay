@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory = $true, Position = 2)] [string] $TargetHost,
     [string] $InstallDirectory = "$env:USERPROFILE\bin",
     [string] $ConfigDirectory = "$env:USERPROFILE\.config\ssh-client-relay",
+    [string[]] $ExtraTargets = @(),
     [string] $RemoteHelper = ".local/bin/ssh-client-relay-helper",
     [ValidateRange(0, 3600)] [int] $WaitForExitSeconds = 30
 )
@@ -35,6 +36,12 @@ if (-not (Test-SafeRemotePath $RemoteHelper)) {
     throw "RemoteHelper must be a safe path relative to the relay home: $RemoteHelper"
 }
 
+foreach ($Entry in $ExtraTargets) {
+    if ($Entry -notmatch '\A[a-zA-Z0-9_][a-zA-Z0-9_.-]*=[a-zA-Z0-9_][a-zA-Z0-9_.-]*\z') {
+        throw "ExtraTargets entries must be ALIAS=HOST: $Entry"
+    }
+}
+
 $RemoteDirectory = Split-Path -Parent $RemoteHelper
 if ([string]::IsNullOrEmpty($RemoteDirectory)) { $RemoteDirectory = "." }
 
@@ -54,13 +61,17 @@ Install-RelayExecutable -StagedPath $StagedExecutable `
     -DestinationPath $Executable -WaitForExitSeconds $WaitForExitSeconds
 
 $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$Configuration = @(
+$ConfigurationLines = @(
     "RELAY_HOST=$RelayHost"
     "TARGET_ALIAS=$TargetAlias"
     "TARGET_HOST=$TargetHost"
     "REMOTE_HELPER=~/$RemoteHelper"
     "SSH=$Ssh"
-) -join "`n"
+)
+if ($ExtraTargets.Count -gt 0) {
+    $ConfigurationLines += "EXTRA_TARGETS=$($ExtraTargets -join ' ')"
+}
+$Configuration = $ConfigurationLines -join "`n"
 [IO.File]::WriteAllText($ConfigFile, "$Configuration`n", $Utf8NoBom)
 
 & $Ssh -x -T $RelayHost `

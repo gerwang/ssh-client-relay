@@ -82,6 +82,46 @@ if "$repo/bin/ssh-client-relay" --ssh-stdio other >"$work/stdio.out" 2>&1; then
     fail 'SSH stdio accepted an unconfigured target'
 fi
 
+# Several targets, and a config without them (above), use the same wrapper.
+cp "$HOME/.config/ssh-client-relay/config" "$work/config.single"
+cat >>"$HOME/.config/ssh-client-relay/config" <<'EOF'
+EXTRA_TARGETS='storage=storage.internal gpu=gpu'
+EOF
+
+framed_args() {
+    perl -0 -ne 'chomp; push @f, $_; END { print join("\n", @f[2 .. $f[1] + 1]) }' "$TEST_STDIN"
+}
+
+"$repo/bin/ssh-client-relay" storage ls compute gpu storage </dev/null >/dev/null
+assert_file $'storage.internal\nls\ncompute\ngpu\nstorage.internal' <(framed_args)
+"$repo/bin/ssh-client-relay" -T gpu true </dev/null >/dev/null
+assert_file $'-T\ngpu\ntrue' <(framed_args)
+"$repo/bin/ssh-client-relay" compute true </dev/null >/dev/null
+assert_file $'compute.example.org\ntrue' <(framed_args)
+"$repo/bin/ssh-client-relay" other true </dev/null >/dev/null
+assert_file $'other\ntrue' "$TEST_ARGS"
+
+"$repo/bin/ssh-client-relay" --ssh-stdio --allow shell,tcp storage </dev/null >/dev/null
+[[ "$(tail -n 1 "$TEST_ARGS")" == '~/.local/bin/ssh-client-relay-helper-stdio --allow shell,tcp storage.internal' ]] ||
+    fail 'SSH stdio did not select the extra target with its features'
+if "$repo/bin/ssh-client-relay" --ssh-stdio --allow 'shell;command' storage \
+    </dev/null >"$work/stdio.out" 2>&1; then
+    fail 'SSH stdio accepted an unsafe feature list'
+fi
+RELAY_CONTROL_MASTER=auto "$repo/bin/ssh-client-relay" --ssh-stdio gpu </dev/null >/dev/null
+grep -qx ControlMaster=auto "$TEST_ARGS" || fail 'outer master was not opened on demand'
+if grep -qx ProxyCommand=false "$TEST_ARGS"; then
+    fail 'on-demand outer master has no route'
+fi
+
+echo "EXTRA_TARGETS='storage=-oProxyCommand=x'" >>"$HOME/.config/ssh-client-relay/config"
+if "$repo/bin/ssh-client-relay" storage true </dev/null >"$work/targets.out" 2>&1; then
+    fail 'unsafe extra target was accepted'
+fi
+grep -q 'EXTRA_TARGETS entries must be ALIAS=HOST' "$work/targets.out" ||
+    fail 'unsafe extra target did not produce a useful error'
+mv "$work/config.single" "$HOME/.config/ssh-client-relay/config"
+
 if REMOTE_HELPER='../unsafe;command' \
     "$repo/install.sh" relay.example compute compute.example.org \
     >"$work/unsafe-install.out" 2>&1; then
@@ -102,10 +142,16 @@ ln -s "$repo/tests/fake-ssh.sh" "$work/fake-bin/ssh"
 ln -s "$repo/tests/fake-ssh.sh" "$work/fake-bin/scp"
 ssh-keygen -q -t ed25519 -N '' -f "$work/client"
 PATH="$work/fake-bin:$PATH" CONFIG_DIR="$work/stdio-config" \
+    EXTRA_TARGETS='storage=storage.internal' RELAY_CONTROL_MASTER=auto \
     SSH_STDIO_BRIDGE="$repo/bin/ssh-client-relay" SSH_STDIO_CLIENT_PUBKEY="$work/client.pub" \
     "$repo/install.sh" relay.example compute compute.example.org </dev/null >"$work/stdio-install.out"
 grep -Fx "RELAY_CONTROL_PATH=$RELAY_CONTROL_PATH" "$work/stdio-config/config" >/dev/null ||
     fail 'installer did not persist the outer control path'
+(
+    unset RELAY_CONTROL_PATH RELAY_CONTROL_MASTER EXTRA_TARGETS
+    source "$work/stdio-config/config"
+    [[ "$EXTRA_TARGETS $RELAY_CONTROL_MASTER" == 'storage=storage.internal auto' ]]
+) || fail 'installer did not persist the extra targets'
 grep -Fx "ControlPath=$RELAY_CONTROL_PATH" "$TEST_ARGS" >/dev/null ||
     fail 'installer did not use the existing outer control path'
 grep -Fx 'ProxyCommand=false' "$TEST_ARGS" >/dev/null ||

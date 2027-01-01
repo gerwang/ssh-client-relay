@@ -88,12 +88,38 @@ It checks a dedicated client public key and presents a separate host key.
 Pin that identity under a distinct host label from the actual target. The
 outer SSH connection still authenticates to the relay.
 
-The bridge runs as the relay user for one outer session using stdio. Mux
-proxy traffic stays on the relay's local Unix socket. A missing target
-master fails the connection. The bridge accepts exec, SFTP, and Unix
-socket channels. It rejects interactive shells, arbitrary TCP forwarding,
-and global requests that would affect the shared master. The allowed
-channels have the target account's normal permissions beyond the vault.
+The bridge runs as the relay user for one outer session using stdio. It reaches
+the target only through the ControlMaster socket: sessions run as `ssh`
+processes on the relay, and socket connections use the ControlMaster's
+stdio-forward request. Every `ssh` process is started so that it fails instead
+of logging in again. A missing target master therefore fails the connection and
+cannot cause an authentication prompt.
+
+| Request from the client | Default | With `--allow` |
+|---|---|---|
+| Command, SFTP, connection to a Unix socket | yes | yes |
+| Terminal, interactive shell, environment | no | `shell` |
+| TCP connection from the target (`-L`, `-D`, `-W`) | no | `tcp` |
+| Remote forwarding (`-R`) and other global requests | no | no |
+| X11 and agent forwarding, other subsystems | no | no |
+
+`--allow` is opt-in so that an upgrade does not widen existing installations,
+and so that each application gets only what it needs. It is not a boundary
+against the client: a command already has the target account's full permissions,
+and a client with an unrestricted relay account can choose the options itself.
+To enforce a target and its options, set the complete bridge command as a forced
+command for that client's key in the relay's `authorized_keys`.
+
+Any key listed in the bridge's `.authorized-key` file is accepted for every
+target. Key options are refused because the bridge would not enforce them.
+
+### Effect on the shared login
+
+The bridge does not use the ControlMaster's proxy mode (`ssh -O proxy`).
+Version 0.2.0 did. In that mode, OpenSSH releases up to at least 10.6 keep a
+channel whose opening the target refused, and abort the whole ControlMaster when
+the proxy client disconnects. A missing Unix socket or a reached `MaxSessions`
+limit was enough to end the shared login.
 
 ## Secrets
 

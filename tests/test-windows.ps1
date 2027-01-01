@@ -56,6 +56,20 @@ SSH=$FakeSsh
     $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
     if ($Args -notcontains "1081:127.0.0.1:1081") { throw "attached -D was not bridged" }
 
+    # Several targets. The config above, without them, must stay valid.
+    Add-Content -LiteralPath $Config -Encoding ASCII `
+        -Value "EXTRA_TARGETS=storage=storage.internal gpu=gpu"
+    function Get-FramedArguments {
+        $Fields = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_STDIN)).TrimStart([char]0xFEFF).Split("`0")
+        return ($Fields[2..([int]$Fields[1] + 1)] -join "|")
+    }
+    "x" | & $Relay storage ls compute gpu storage | Out-Null
+    $Framed = Get-FramedArguments
+    if ($Framed -ne "storage.internal|ls|compute|gpu|storage.internal") { throw "extra target mismatch: $Framed" }
+    "x" | & $Relay compute true | Out-Null
+    $Framed = Get-FramedArguments
+    if ($Framed -ne "compute.example.org|true") { throw "first target mismatch: $Framed" }
+
     . (Join-Path $Repo "windows\InstallExecutable.ps1")
     $Installed = Join-Path $Work "installed.exe"
     $Staged = Join-Path $Work "staged.exe"

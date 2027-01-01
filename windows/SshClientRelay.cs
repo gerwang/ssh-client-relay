@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -16,6 +17,10 @@ internal static class SshClientRelay
         public string RelayHost;
         public string TargetAlias;
         public string TargetHost;
+        public string ExtraTargets = "";
+        // Client-facing aliases and the names the relay knows, in order.
+        public List<KeyValuePair<string, string>> Targets =
+            new List<KeyValuePair<string, string>>();
         public string RemoteHelper = "~/.local/bin/ssh-client-relay-helper";
         public string Ssh = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.System),
@@ -33,21 +38,28 @@ internal static class SshClientRelay
             }
             Config config = LoadConfig();
             bool useRelay = false;
+            KeyValuePair<string, string> selected =
+                new KeyValuePair<string, string>();
             string[] forwarded = new string[args.Length];
 
+            // The first argument that names a target selects it. Names of other
+            // targets after it belong to the remote command and stay as they are.
             for (int i = 0; i < args.Length; i++)
             {
-                if (args[i] == config.TargetAlias)
+                if (!useRelay)
                 {
-                    useRelay = true;
-                    forwarded[i] = config.TargetHost;
+                    foreach (KeyValuePair<string, string> target in config.Targets)
+                    {
+                        if (args[i] == target.Key || args[i] == target.Value)
+                        {
+                            useRelay = true;
+                            selected = target;
+                            break;
+                        }
+                    }
                 }
-                else
-                {
-                    if (args[i] == config.TargetHost)
-                        useRelay = true;
-                    forwarded[i] = args[i];
-                }
+                forwarded[i] = useRelay && args[i] == selected.Key
+                    ? selected.Value : args[i];
             }
 
             return useRelay
@@ -90,6 +102,7 @@ internal static class SshClientRelay
                 case "RELAY_HOST": config.RelayHost = value; break;
                 case "TARGET_ALIAS": config.TargetAlias = value; break;
                 case "TARGET_HOST": config.TargetHost = value; break;
+                case "EXTRA_TARGETS": config.ExtraTargets = value; break;
                 case "REMOTE_HELPER": config.RemoteHelper = value; break;
                 case "SSH": config.Ssh = value; break;
             }
@@ -105,6 +118,20 @@ internal static class SshClientRelay
         if (!IsSafeRemoteHelper(config.RemoteHelper))
             throw new InvalidDataException(
                 "REMOTE_HELPER must be a safe path under ~/: " + config.RemoteHelper);
+
+        config.Targets.Add(new KeyValuePair<string, string>(
+            config.TargetAlias, config.TargetHost));
+        foreach (string entry in config.ExtraTargets.Split(
+            new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            Match match = Regex.Match(entry,
+                @"\A([a-zA-Z0-9_][a-zA-Z0-9_.-]*)=([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\z");
+            if (!match.Success)
+                throw new InvalidDataException(
+                    "EXTRA_TARGETS entries must be ALIAS=HOST: " + entry);
+            config.Targets.Add(new KeyValuePair<string, string>(
+                match.Groups[1].Value, match.Groups[2].Value));
+        }
         return config;
     }
 

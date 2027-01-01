@@ -44,8 +44,9 @@ not an end-to-end opaque transport.
 
 The Linux wrapper's `--ssh-stdio TARGET_ALIAS` mode works as a ProxyCommand
 for clients such as Obsidian Remote SSH in RPC mode. It starts a bridge on
-the relay and reuses the existing target ControlMaster. Both SSH masters
-must already be running.
+the relay and reuses the existing target ControlMaster, which must already be
+running. By default the client-to-relay master must be running too; see
+`RELAY_CONTROL_MASTER` below.
 
 1. Download the bridge for the relay's architecture from
    [Releases](https://github.com/gerwang/ssh-client-relay/releases), verify it
@@ -72,9 +73,60 @@ must already be running.
    `/absolute/path/to/ssh-client-relay --ssh-stdio TARGET_ALIAS`.
    Compare the host fingerprint with the one printed by the installer.
 
-The bridge supports exec, SFTP, and direct Unix socket forwarding. Closing
-it leaves the shared ControlMaster running. See the
+By default the bridge accepts commands, SFTP, and Unix socket forwarding.
+Closing it leaves the shared ControlMaster running. See the
 [security model](docs/SECURITY_MODEL.md#ssh-over-stdio).
+
+### A normal SSH alias through the relay
+
+`--allow shell,tcp` adds interactive shells and client-to-target TCP
+connections. With it, an ordinary OpenSSH alias works for `ssh`, `scp`, `sftp`,
+`rsync`, `-L`, `-D`, and `-W`:
+
+```sshconfig
+Host compute
+    HostName compute.example.org
+    ProxyCommand ~/.local/bin/ssh-client-relay --ssh-stdio --allow shell,tcp compute
+    HostKeyAlias compute-relay-bridge
+    IdentityFile ~/.ssh/relay-bridge-client
+    IdentitiesOnly yes
+    ControlMaster auto
+    ControlPath ~/.ssh/controlmasters/%n-relay
+    ControlPersist 10m
+```
+
+`HostKeyAlias` keeps the bridge's host key apart from the key of the real
+target. If the relay has no live login, the client prints the reason and exits
+with status 255. It never starts a login to the target.
+
+To accept more than one client, add their public keys to
+`~/.local/bin/ssh-client-relay-helper-stdio.authorized-key` on the relay, one
+per line.
+
+## Several targets
+
+One installation can serve several targets of the same relay. `EXTRA_TARGETS`
+lists the additional ones as `ALIAS=HOST`, where `HOST` is the name that the
+relay understands:
+
+```bash
+EXTRA_TARGETS='storage=storage.example.org gpu=gpu' \
+  ./install.sh RELAY_HOST TARGET_ALIAS TARGET_HOST
+```
+
+```powershell
+.\install-windows.ps1 ssh-relay compute compute.example.org `
+    -ExtraTargets storage=storage.example.org, gpu=gpu
+```
+
+It can also be added to an existing configuration file: as
+`EXTRA_TARGETS='storage=storage.example.org gpu=gpu'` on Linux, and without the
+quotes in `config.windows`. Files without this line remain valid.
+
+On Linux, `RELAY_CONTROL_MASTER=auto` lets `--ssh-stdio` open the
+client-to-relay master at `RELAY_CONTROL_PATH` when it is not running. The route
+and `ControlPersist` come from the client's SSH configuration. Use it only if
+the login to the relay needs no interaction. The default, `no`, fails instead.
 
 ## Requirements
 
@@ -518,8 +570,17 @@ Run the Windows tests from PowerShell with:
 tests\test-windows.ps1
 ```
 
-GitHub Actions runs both suites on every push and pull request. The tests use
-fake local SSH transports and require no credentials or network hosts.
+Test the SSH-over-stdio bridge with Go, and then the built binary with real
+OpenSSH programs against a private local `sshd` (needs `bwrap`, `curl`,
+`python3`, `rsync`, and `socat`):
+
+```bash
+(cd bridge && go test ./... && CGO_ENABLED=0 go build -trimpath -o /tmp/bridge .)
+tests/test-bridge.sh /tmp/bridge
+```
+
+GitHub Actions runs all suites on every push and pull request. The tests use
+only local programs and require no credentials or network hosts.
 
 Show the installed client version with:
 

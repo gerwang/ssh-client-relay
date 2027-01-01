@@ -23,7 +23,14 @@ jobs:
         run: |
           go vet ./...
           go test ./...
-          CGO_ENABLED=0 go build -trimpath ./...
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/bridge" .
+      - name: Test the bridge with OpenSSH
+        env:
+          BRIDGE_TEST_NO_SANDBOX: 1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-server rsync socat
+          tests/test-bridge.sh "$RUNNER_TEMP/bridge"
 
   windows:
     runs-on: windows-latest
