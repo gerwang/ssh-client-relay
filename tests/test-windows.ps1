@@ -82,6 +82,19 @@ SSH=$FakeSsh
         $Args[-1] -ne "~/.local/bin/ssh-client-relay-helper-stdio --allow shell,tcp storage.internal") {
         throw "SSH stdio options mismatch: $($Args -join '|')"
     }
+    # In a UTF-8 console, .NET would put a byte-order mark before the stream.
+    # PowerShell's own pipe does the same, so the input comes from a file.
+    $StreamFile = Join-Path $Work "stream.bin"
+    [byte[]]$Sent = 0..255 * 400
+    [IO.File]::WriteAllBytes($StreamFile, $Sent)
+    $PreviousInputEncoding = [Console]::InputEncoding
+    [Console]::InputEncoding = New-Object Text.UTF8Encoding($true)
+    try { cmd.exe /c "`"`"$Relay`" --ssh-stdio compute < `"$StreamFile`"`"" | Out-Null }
+    finally { [Console]::InputEncoding = $PreviousInputEncoding }
+    [byte[]]$Data = [IO.File]::ReadAllBytes($env:TEST_STDIN)
+    if ([Convert]::ToBase64String($Data) -ne [Convert]::ToBase64String($Sent)) {
+        throw "SSH stdio stream was altered: $($Data.Length) bytes, $($Data[0..5] -join ' ')"
+    }
     $PreviousErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = "SilentlyContinue"
     & $Relay --ssh-stdio other 2>$null | Out-Null

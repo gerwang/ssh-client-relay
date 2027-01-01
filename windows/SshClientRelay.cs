@@ -207,6 +207,11 @@ internal static class SshClientRelay
 
     private static int RunDirect(string ssh, string[] args)
     {
+        // .NET writes the preamble of this encoding before the redirected input.
+        // In a UTF-8 console that is a byte-order mark, which corrupts SSH data.
+        if (Console.InputEncoding.GetPreamble().Length > 0)
+            Console.InputEncoding = new UTF8Encoding(false);
+
         using (Process process = new Process())
         {
             process.StartInfo = NewStartInfo(ssh, args, true);
