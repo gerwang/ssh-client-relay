@@ -15,6 +15,7 @@ internal static class SshClientRelay
     private sealed class Config
     {
         public string RelayHost;
+        public string StdioRelayHost; // optional, default: RelayHost
         public string TargetAlias;
         public string TargetHost;
         public string ExtraTargets = "";
@@ -37,6 +38,8 @@ internal static class SshClientRelay
                 return 0;
             }
             Config config = LoadConfig();
+            if (args.Length > 0 && args[0] == "--ssh-stdio")
+                return RunStdio(config, args);
             bool useRelay = false;
             KeyValuePair<string, string> selected =
                 new KeyValuePair<string, string>();
@@ -100,6 +103,7 @@ internal static class SshClientRelay
             switch (key)
             {
                 case "RELAY_HOST": config.RelayHost = value; break;
+                case "STDIO_RELAY_HOST": config.StdioRelayHost = value; break;
                 case "TARGET_ALIAS": config.TargetAlias = value; break;
                 case "TARGET_HOST": config.TargetHost = value; break;
                 case "EXTRA_TARGETS": config.ExtraTargets = value; break;
@@ -157,6 +161,48 @@ internal static class SshClientRelay
                 return false;
         }
         return true;
+    }
+
+    // Serves as a ProxyCommand: connects stdin and stdout to the SSH bridge on
+    // the relay.
+    private static int RunStdio(Config config, string[] args)
+    {
+        int next = 1;
+        string options = "";
+        if (args.Length > 3 && args[1] == "--allow" &&
+            Regex.IsMatch(args[2], @"\A[a-z]+(,[a-z]+)*\z"))
+        {
+            options = "--allow " + args[2] + " ";
+            next = 3;
+        }
+        string host = null;
+        List<string> aliases = new List<string>();
+        foreach (KeyValuePair<string, string> target in config.Targets)
+        {
+            aliases.Add(target.Key);
+            if (host == null && args.Length == next + 1 && args[next] == target.Key)
+                host = target.Value;
+        }
+        if (host == null)
+        {
+            Console.Error.WriteLine(
+                "Usage: ssh-client-relay --ssh-stdio [--allow shell,tcp] TARGET_ALIAS");
+            Console.Error.WriteLine(
+                "Configured targets: " + String.Join(" ", aliases.ToArray()));
+            return 64;
+        }
+        if (!Regex.IsMatch(host, @"\A[A-Za-z0-9_][A-Za-z0-9_.-]*\z"))
+        {
+            Console.Error.WriteLine(
+                "ssh-client-relay: invalid target host for SSH stdio");
+            return 78;
+        }
+        return RunDirect(config.Ssh, new[] {
+            "-x", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", "ConnectTimeout=15", "-o", "ClearAllForwardings=yes",
+            String.IsNullOrEmpty(config.StdioRelayHost)
+                ? config.RelayHost : config.StdioRelayHost,
+            config.RemoteHelper + "-stdio " + options + host });
     }
 
     private static int RunDirect(string ssh, string[] args)

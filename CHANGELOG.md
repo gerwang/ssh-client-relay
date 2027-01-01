@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - SSH-over-stdio: `--allow shell,tcp` for interactive shells and
   client-to-target TCP connections, so that a normal SSH alias can use the relay
+- SSH-over-stdio on Windows, with an optional `STDIO_RELAY_HOST`
 - Several targets per installation on Linux and Windows with `EXTRA_TARGETS`
 - `RELAY_CONTROL_MASTER=auto` to open the client-to-relay master on demand in
   SSH-over-stdio mode

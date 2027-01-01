@@ -5,6 +5,7 @@ param(
     [string] $InstallDirectory = "$env:USERPROFILE\bin",
     [string] $ConfigDirectory = "$env:USERPROFILE\.config\ssh-client-relay",
     [string[]] $ExtraTargets = @(),
+    [string] $StdioRelayHost = "",
     [string] $RemoteHelper = ".local/bin/ssh-client-relay-helper",
     [ValidateRange(0, 3600)] [int] $WaitForExitSeconds = 30
 )
@@ -70,6 +71,9 @@ $ConfigurationLines = @(
 )
 if ($ExtraTargets.Count -gt 0) {
     $ConfigurationLines += "EXTRA_TARGETS=$($ExtraTargets -join ' ')"
+}
+if ($StdioRelayHost) {
+    $ConfigurationLines += "STDIO_RELAY_HOST=$StdioRelayHost"
 }
 $Configuration = $ConfigurationLines -join "`n"
 [IO.File]::WriteAllText($ConfigFile, "$Configuration`n", $Utf8NoBom)

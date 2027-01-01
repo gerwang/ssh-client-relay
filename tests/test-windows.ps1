@@ -70,6 +70,27 @@ SSH=$FakeSsh
     $Framed = Get-FramedArguments
     if ($Framed -ne "compute.example.org|true") { throw "first target mismatch: $Framed" }
 
+    "SSH-2.0-test" | & $Relay --ssh-stdio compute | Out-Null
+    $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
+    if ($Args[-2] -ne "relay.example" -or
+        $Args[-1] -ne "~/.local/bin/ssh-client-relay-helper-stdio compute.example.org" -or
+        $Args -notcontains "BatchMode=yes") { throw "SSH stdio argv mismatch: $($Args -join '|')" }
+    Add-Content -LiteralPath $Config -Encoding ASCII -Value "STDIO_RELAY_HOST=stdio-relay.example"
+    "SSH-2.0-test" | & $Relay --ssh-stdio --allow "shell,tcp" storage | Out-Null
+    $Args = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($env:TEST_ARGS)).TrimEnd("`0").Split("`0")
+    if ($Args[-2] -ne "stdio-relay.example" -or
+        $Args[-1] -ne "~/.local/bin/ssh-client-relay-helper-stdio --allow shell,tcp storage.internal") {
+        throw "SSH stdio options mismatch: $($Args -join '|')"
+    }
+    $PreviousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = "SilentlyContinue"
+    & $Relay --ssh-stdio other 2>$null | Out-Null
+    $UnknownExit = $LASTEXITCODE
+    & $Relay --ssh-stdio --allow "shell;command" compute 2>$null | Out-Null
+    $UnsafeAllowExit = $LASTEXITCODE
+    $ErrorActionPreference = $PreviousErrorActionPreference
+    if ($UnknownExit -ne 64 -or $UnsafeAllowExit -ne 64) { throw "invalid SSH stdio request was accepted" }
+
     . (Join-Path $Repo "windows\InstallExecutable.ps1")
     $Installed = Join-Path $Work "installed.exe"
     $Staged = Join-Path $Work "staged.exe"

@@ -42,7 +42,7 @@ not an end-to-end opaque transport.
 
 ## SSH-over-stdio
 
-The Linux wrapper's `--ssh-stdio TARGET_ALIAS` mode works as a ProxyCommand
+The client's `--ssh-stdio TARGET_ALIAS` mode works as a ProxyCommand
 for clients such as Obsidian Remote SSH in RPC mode. It starts a bridge on
 the relay and reuses the existing target ControlMaster, which must already be
 running. By default the client-to-relay master must be running too; see
@@ -102,6 +102,15 @@ with status 255. It never starts a login to the target.
 To accept more than one client, add their public keys to
 `~/.local/bin/ssh-client-relay-helper-stdio.authorized-key` on the relay, one
 per line.
+
+### Windows
+
+`ssh-client-relay.exe --ssh-stdio` works in the same way. Windows OpenSSH has no
+ControlMaster, so every use opens its own non-interactive connection to the
+relay. The relay's host key must already be known. `-StdioRelayHost NAME` in the
+installer, or `STDIO_RELAY_HOST=NAME` in `config.windows`, selects a different
+SSH host entry for these connections. The Windows installer does not install the
+bridge on the relay; use the Linux installer for that.
 
 ## Several targets
 

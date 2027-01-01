@@ -39,7 +39,7 @@ differently from direct SSH.
 
 ## SSH-over-stdio
 
-- Only the Linux client offers `--ssh-stdio`.
+- On Windows, each `--ssh-stdio` use opens a new connection to the relay.
 - Remote forwarding, X11 forwarding, and agent forwarding are refused.
 - Ctrl-C and other terminal keys work. Separate SSH `signal` requests, which
   OpenSSH clients do not send, are refused. A command that is ended by a signal
